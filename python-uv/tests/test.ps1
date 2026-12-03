@@ -28,6 +28,16 @@ function New-FixtureProject {
     $projectPath
 }
 
+function Set-UninstalledPythonPin {
+    param([string] $ProjectPath)
+
+    # Leave tools.python undefined: mise does not have Python 3.11.99, and tests/mise.lock
+    # does not list it.
+    $configPath = Join-Path $ProjectPath "mise.local.toml"
+    $config = (Get-Content -Raw -LiteralPath $configPath) -replace '(?m)^python = "[^"]+"', 'python = "3.11.99"'
+    Set-Content -LiteralPath $configPath -Value $config -NoNewline
+}
+
 function Invoke-Mise {
     param([string] $ProjectPath, [string[]] $Arguments)
 
@@ -73,13 +83,21 @@ $testCases = [ordered]@{
     }
     "mise env succeeds before the pinned Python is installed" = {
         $projectPath = New-FixtureProject "uninstalled-python"
-        $configPath = Join-Path $projectPath "mise.local.toml"
-        # Pin a Python version mise does not have: tools.python stays undefined.
-        $config = (Get-Content -Raw -LiteralPath $configPath) -replace '(?m)^python = "[^"]+"', 'python = "3.11.99"'
-        Set-Content -LiteralPath $configPath -Value $config -NoNewline
+        Set-UninstalledPythonPin $projectPath
         $output = & mise -C $projectPath env 2>&1
         if ($LASTEXITCODE -ne 0) {
             throw "mise env exited with $($LASTEXITCODE):`n$($output -join "`n")"
+        }
+    }
+    "uv sync fails instead of using another Python before the pinned Python is installed" = {
+        $projectPath = New-FixtureProject "uv-without-python"
+        Set-UninstalledPythonPin $projectPath
+        $output = & mise -C $projectPath exec -- uv sync 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            throw "uv sync succeeded without the pinned Python:`n$($output -join "`n")"
+        }
+        if (-not ($output -match "pinned-python-not-installed")) {
+            throw "uv sync failed, but not on the UV_PYTHON placeholder:`n$($output -join "`n")"
         }
     }
     "UV_PYTHON overrides the project's .python-version" = {

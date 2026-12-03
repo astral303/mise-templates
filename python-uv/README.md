@@ -57,10 +57,14 @@ Run these in the project root:
 | `python` in `[tools]` | `3.14.9` | The pinned Python, for uv and `.venv`. `mise use --pin -E local python@<version>` changes it. |
 | `uv` in `[tools]` | `0.13.5` | uv for `uv sync`, `uv add` and creating `.venv` |
 | `python.uv_venv_auto` | `create\|source` | Create `.venv` when the project has a `uv.lock`, then activate it |
-| `UV_PYTHON` | path of the pinned Python's executable; empty until that Python is installed | Makes uv use the pinned Python |
+| `UV_PYTHON` | path of the pinned Python's executable; `pinned-python-not-installed` until that Python is installed | Makes uv use the pinned Python, and fail while it is not installed |
 
 ## Limitations
 
+- `mise exec` and `mise run` run commands without the pinned Python when mise cannot install it. mise prints a warning, not an error.
+  - uv fails with `` No interpreter found for executable name `pinned-python-not-installed` ``.
+  - Commands other than uv, such as `python3`, run whichever Python comes first on `PATH`.
+- In locked mode, mise cannot install the pinned Python when its version is not in the lockfile. `mise install` and `mise lock --check` fail in that case. Run `mise lock --check` in CI to catch it.
 - mise creates and activates `.venv` only in a project with a `uv.lock`. Until the first `uv sync` or `uv lock`, `python` runs the pinned Python directly.
 - The pinned Python overrides the project's `.python-version`.
 - `uv python find` can report a different interpreter than the one uv uses for the project, such as the version in `.python-version`. `uv run python --version` shows the one uv uses.
@@ -72,6 +76,7 @@ Run these in the project root:
 - `uv sync` builds `.venv` on the pinned Python, and mise activates it
 - `uv run` reuses the `.venv` from `uv sync`
 - `mise env` succeeds before the pinned Python is installed
+- `uv sync` fails instead of using another Python before the pinned Python is installed
 - `UV_PYTHON` overrides the project's `.python-version`
 - `mise exec -- uv add` installs the package into `.venv`
 

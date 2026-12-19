@@ -1,0 +1,147 @@
+# Template usage: https://github.com/astral303/mise-templates/blob/main/cmake-macos-clang/README.md
+
+[tools]
+cmake = "4.4.4"
+ninja = "1.13.2"
+
+[env]
+# Change a setting with `mise set -E local NAME=value`. Plain `mise set` writes to the project's
+# mise.toml if there is one, and mise.local.toml overrides that value.
+
+# Target architecture: arm64 or x86_64.
+MACOS_ARCH = "arm64"
+
+# Build type: Debug, Release, RelWithDebInfo, or MinSizeRel.
+CMAKE_BUILD_TYPE = "Release"
+
+# Directory the tasks pass to cmake -B. Empty means build/<MACOS_ARCH>-<CMAKE_BUILD_TYPE>.
+CMAKE_BUILD_DIR = ""
+
+# Directory `mise run install` writes to. Empty means <CMAKE_BUILD_DIR>/install.
+CMAKE_INSTALL_PREFIX = ""
+
+# Lets CMake 4 configure projects and bundled libraries that declare cmake_minimum_required
+# below 3.5.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+
+[tasks.configure]
+description = "Configure CMAKE_BUILD_DIR for Ninja and Apple Clang; extra arguments are passed to cmake"
+env = { CLANG_CMAKE_ACTION = "configure" }
+run = "mise run _cmake-clang"
+
+[tasks.build]
+description = "Build CMAKE_BUILD_DIR, configuring it first if it does not have a build.ninja; extra arguments are passed to cmake --build"
+env = { CLANG_CMAKE_ACTION = "build" }
+run = "mise run _cmake-clang"
+
+[tasks.install]
+description = "Configure, build, then install into CMAKE_INSTALL_PREFIX; extra arguments are passed to cmake --install"
+env = { CLANG_CMAKE_ACTION = "install" }
+run = "mise run _cmake-clang"
+
+[tasks.shell]
+description = "Open $SHELL with CC, CXX and CMAKE_OSX_ARCHITECTURES set for Apple Clang and MACOS_ARCH, and the mise cmake and ninja first on PATH"
+env = { CLANG_CMAKE_ACTION = "shell" }
+raw = true
+run = "mise run --raw _cmake-clang"
+
+[tasks._cmake-clang]
+description = "Export CC, CXX and CMAKE_OSX_ARCHITECTURES for Apple Clang and MACOS_ARCH, then run the CLANG_CMAKE_ACTION step"
+dir = "{{config_root}}"
+hide = true
+# Keep quiet on: without it, mise prints the script's first line as the task's command.
+quiet = true
+shell = "sh -c"
+usage = 'arg "[cmake_args]..." var=#true help="arguments appended to the cmake command"'
+run = '''
+set -eu
+
+fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+architecture=${MACOS_ARCH-}
+case "$architecture" in
+    arm64 | x86_64) ;;
+    *) fail "MACOS_ARCH must be 'arm64' or 'x86_64', not '$architecture'." ;;
+esac
+build_type=${CMAKE_BUILD_TYPE-}
+if [ -z "$build_type" ]; then
+    fail "CMAKE_BUILD_TYPE must specify a build type, such as Release or Debug."
+fi
+
+resolve_directory_setting() {
+    directory=${1:-$2}
+    case "$directory" in
+        /*) printf '%s\n' "$directory" ;;
+        *) printf '%s\n' "$PWD/$directory" ;;
+    esac
+}
+
+# Derive the defaults here, not in [env]: a default derived in mise.toml's [env] keeps using
+# mise.toml's MACOS_ARCH after mise.local.toml overrides it.
+build_directory=$(resolve_directory_setting "${CMAKE_BUILD_DIR-}" "build/$architecture-$build_type")
+install_prefix=$(resolve_directory_setting "${CMAKE_INSTALL_PREFIX-}" "$build_directory/install")
+
+# Export the resolved directories for `mise run shell` under names that [env] does not define:
+# mise activation in that shell sets each [env] variable back to its [env] value.
+export RESOLVED_CMAKE_BUILD_DIR="$build_directory"
+export RESOLVED_CMAKE_INSTALL_PREFIX="$install_prefix"
+
+# Split usage_cmake_args into the extra arguments: mise passes them as one shell-quoted string.
+eval "set -- ${usage_cmake_args-}"
+
+export_apple_clang_environment() {
+    if ! /usr/bin/clang --version >/dev/null; then
+        fail "/usr/bin/clang failed. If the Xcode Command Line Tools are missing, run: xcode-select --install"
+    fi
+
+    # Set CC and CXX: without them CMake uses the first cc and c++ on PATH, and that can be a
+    # compiler other than Apple Clang.
+    export CC=/usr/bin/clang
+    export CXX=/usr/bin/clang++
+    # Export the architecture for cmake commands typed in `mise run shell`.
+    export CMAKE_OSX_ARCHITECTURES="$architecture"
+}
+
+configure() {
+    ninja_path=$(command -v ninja) || fail "ninja is not on PATH. Run: mise install"
+
+    # Pass the install prefix here, not to cmake --install: some projects resolve install paths
+    # while configuring, and the macOS default /usr/local is owned by root.
+    # Pass the Ninja path to replace the path CMake cached on the first configure: mise installs
+    # each ninja version in a directory of its own.
+    cmake -S . -B "$build_directory" -G Ninja \
+        "-DCMAKE_BUILD_TYPE=$build_type" \
+        "-DCMAKE_INSTALL_PREFIX=$install_prefix" \
+        "-DCMAKE_OSX_ARCHITECTURES=$architecture" \
+        "-DCMAKE_MAKE_PROGRAM:FILEPATH=$ninja_path" \
+        "$@"
+}
+
+build() {
+    if [ ! -f "$build_directory/build.ninja" ]; then
+        configure
+    fi
+    cmake --build "$build_directory" "$@"
+}
+
+export_apple_clang_environment
+case "${CLANG_CMAKE_ACTION-}" in
+    configure) configure "$@" ;;
+    build) build "$@" ;;
+    install)
+        # Configure every time so a changed CMAKE_INSTALL_PREFIX takes effect.
+        configure
+        build
+        cmake --install "$build_directory" "$@"
+        ;;
+    shell)
+        echo "Apple Clang $architecture environment. RESOLVED_CMAKE_BUILD_DIR is $build_directory. Type exit to leave."
+        # Ignore the exit status: an interactive shell exits with the status of its last command.
+        "${SHELL:-/bin/zsh}" || true
+        ;;
+    *) fail "CLANG_CMAKE_ACTION must be configure, build, install, or shell." ;;
+esac
+'''
